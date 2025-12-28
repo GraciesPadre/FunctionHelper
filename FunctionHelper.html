@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>A Function Call Wrapper for C++</title>
+    <link rel="stylesheet" type="text/css" href="whitepaper.css" />
+</head>
+
+<body>
+
+<div style="text-align: center;">
+    <h1>Introduction</h1>
+</div>
+
+<p>
+    I was working on a C++ project, needing to add some new functionality to an existing, very old code base.
+    One of the existing capabilities was to put a function pointer into a queue, which the system would run
+    on a separate thread.  The signature for functions you submit to the queue looked like:
+</p>
+
+<pre>
+    <code class="c++">
+    typedef void (*callbackHandler)(void*);
+    </code>
+</pre>
+
+<p>
+    After some spelunking, it became obvious that the <i>void*</i> parameter was not handled as a way to let
+you pass a pointer to any type you want.  It was cast, in the internals of the queue handler, to a pointer to
+a specific type.  It doesn't matter what the system's original intended type was, so we'll use a fictitious data
+structure name for our purposes here: <i>Notification</i>.
+</p>
+
+<p>
+    For what we were trying to add, we needed to be able to specify whatever we wanted as a parameter to the functions
+    we put in the queue.  My first instinct was to pass a pointer to the type we really wanted as the <i>void*</i> parameter,
+    then cast it back to the type we wanted in the body of the function.  But that didn't work, because the existing
+    code cast the parameter to an <i>Notification</i> and tried to log some of its innards.
+</p>
+
+<p>
+    My second, naive, attempt was to change the function pointer declaration from:
+</p>
+
+<pre><code class="c++">
+    typedef void (*callbackHandler)(void*);
+</code></pre>
+
+<p>
+to:
+</p>
+
+<pre><code class="c++">
+    std::function&lt;void(void*)&gt;;
+</code></pre>
+
+<p>
+    That didn't work either, because the queue handler, somewhere along the line, cast the function pointer to
+    a <i>void*</i>, then back to a <i>callbackHandler</i>.  That caused me to come to a couple conclusions.
+</p>
+
+<p>
+    The first was that I didn't want to change the existing code.  I
+    thought it better just to keep what was there, write a bunch of tests to capture the current behavior,
+    wall it off to be called from existing code, remove the logging that locked us into being able to use
+    only a specific data type, and come up with another means to do essentially the same thing as
+    the current queue handler.
+</p>
+
+<p>
+    The second was that the existing queue handler was so central to the system that introducing a parallel function
+    queue would likely end in chaos.
+</p>
+
+<p>
+    So, what I ended up with was essentially a decorator that could project the <i>callbackHandler</i> interface
+    to the queue handler while letting us use the modern C++ <i>std::function</i> for the new stuff we wanted to
+    add.  Due to a complete and total lack of originality, I called it <i>FunctionHelper</i>
+</p>
+
+<div style="text-align: center;">
+    <h1>FunctionHelper</h1>
+</div>
+
+<p>
+    FunctionHelper looks like this:
+</p>
+
+<pre><code class="c++">
+    struct FunctionHelper {
+        using Fn = std::function&lt;void(const Notification*)&gt;
+
+        FunctionHelper(std::unique_ptr&lt;Notification&gt; n, Fn f)
+            : notification(std::move(n)), theFunction(std::move(f)) {}
+
+        static void run(void* data) {
+            // Take ownership and ensure deletion even if theFunction throws.
+            const std::unique_ptr&lt;FunctionHelper&gt; self(static_cast&lt;FunctionHelper*&gt;(data));
+            self-&gt;theFunction(self-&gt;notification.get());
+        }
+
+    private:
+        std::unique_ptr&lt;Notification&gt; notification;
+        Fn theFunction;
+};
+</code> </pre>
+
+<p>
+    The <i>run</i> method got us the signature we needed to satisfy the existing queue handler.  It being defined
+    <i>static</i> gave it the &quot;C-ness&quot; needed to match the existing signature.  When used, we pass
+    a pointer to an instance of <i>FunctionHelper</i> we make using <i>new</i>.  Since we capture that instance in a <i>
+    std::unique_ptr</i>, it will always get released.  In addition, at least for now, we don't use the callback
+    functions more than once, so releasing the <i>FunctionHelper</i> instance is OK.
+</p>
+
+<p>
+    Using <i>FunctionHelper</i> looks like this:
+</p>
+
+<pre><code class="c++">
+    void PostNotification(const callbackHandler handler, void* handlerData) {
+        handler(handlerData);
+    }
+
+    int main() {
+        std::string capturedText{"from su padre"};
+
+        auto* functionHelper = new FunctionHelper{
+            std::make_unique&lt;Notification&gt;("Hello Gracie"),
+            [capturedText](const Notification* notification) {
+                std::cout &lt;&lt; notification-&gt;getTitle() &lt;&lt; " " &lt;&lt; capturedText &lt;&lt; "\n";
+            }
+        };
+
+        PostNotification(&FunctionHelper::run, functionHelper);
+    }
+</code> </pre>
+
+<p>
+    <i>PostNotification</i> has the same signature as the method in the existing queue handler.
+</p>
+
+<div style="text-align: center;">
+    <h1>Wrapping Up</h1>
+</div>
+
+<p>
+    So, there you have it.  If you can make use of what I've presented here, feel free to use it without restriction.
+</p>
+
+<div style="text-align: center;">
+    <h1>Dedication</h1>
+</div>
+
+<p>
+    I'm dedicating this to my dog Gracie, whom I got from the Cheyenne Animal Shelter 14 years ago.  She was a purebred
+    American Eskimo 3 years old at the time I got her.  She passed away last Saturday at the age of 17 from gall bladder
+    cancer.  She was a good friend and great companion.  It's amazing how the love of a pet influences the rhythm of
+    your life.
+</p>
+
+</body>
+</html>
+
